@@ -8,7 +8,7 @@ RUN apk add --no-cache curl
 WORKDIR /usr/src/app
 COPY package* ./
 
-RUN npm install
+RUN npm ci
 
 COPY src ./
 
@@ -16,7 +16,7 @@ COPY src ./
 RUN npm run build
 
 RUN rm -rf node_modules client.js serviceworker.js webpack*
-RUN npm install --omit=dev
+RUN npm ci --omit=dev
 
 ENV NODE_ENV production
 
