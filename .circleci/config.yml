@@ -4,7 +4,7 @@ orbs:
 jobs:
   test:
     docker:
-      - image: node:23-alpine
+      - image: node:26-alpine
     steps:
       - checkout
       - run:
