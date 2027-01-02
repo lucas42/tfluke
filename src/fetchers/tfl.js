@@ -33,6 +33,11 @@ function tflapireq(path) {
 	});
 }
 
+// Whether a StopPoint response is, or contains, the stop with exactly this id
+function includesStop(data, id) {
+	return data.naptanId === id || (data.children || []).some(child => includesStop(child, id));
+}
+
 export function fetchData(type, id, params) {
 	switch (type) {
 		case "routes": {
@@ -86,7 +91,8 @@ export function fetchData(type, id, params) {
 		case "route": {
 			let  route;
 			return tflapireq("/Line/"+id).then(({data, date}) => {
-				if (!data.length) throw "notfound";
+				// TfL also accepts variations, such as a list of lines, which mustn't become routes of their own
+				if (data.length != 1 || data[0].id != id) throw "notfound";
 				route = new Route(tflNetwork, id);
 				route.setField("name", data[0].name.replace(/ line$/, ''));
 				route.setField("title", data[0].name.replace(/ line$/, ''));
@@ -152,9 +158,13 @@ export function fetchData(type, id, params) {
 			});
 		}
 		case "stop": {
+			if (!/^[A-Za-z0-9]+$/.test(id)) return Promise.reject("notfound");
 			let network = new Network('tfl');
 			let stop;
 			return tflapireq("/StopPoint/"+id).then(({data, date}) => {
+				// TfL also accepts variations of an id, which mustn't become stops of their own.  For a
+				// stop in a hub it returns the hub, with the requested stop somewhere among its children.
+				if (!Stop.getById([network.getIndex(), id]) && data.id !== id && !includesStop(data, id)) throw "notfound";
 				stop = new Stop(network, id);
 				stop.setField('title', data.commonName);
 				stop.setField('lastUpdated', date);
@@ -257,24 +267,33 @@ export function fetchData(type, id, params) {
 		}
 
 		case "vehicle": {
-			if (!params.route) params.route = "unknown";
-			let route = new Route(tflNetwork, params.route);
-			route.setField("mode", params.mode);
-			let vehicle = new Vehicle(route, id);
-			let vehicleId, lineId, vehicleIdComponents = id.split("_");
-			if (vehicleIdComponents.length > 1) {
-				vehicleId = vehicleIdComponents[1];
-				lineId = vehicleIdComponents[0];
-				vehicle.setField("setNo", vehicleId);
-			} else {
-				vehicleId = vehicleIdComponents[0];
+			// Routes and vehicles are shared between all users, so nothing in the request creates or changes one:
+			// the route has to be one we already know about, and the vehicle one which TfL knows about.
+			const route = typeof params.route == "string" ? Route.getById([tflNetwork.getIndex(), params.route]) : null;
+			if (!route) return Promise.reject("notfound");
+			// Ids are either "vehicle" or "line_vehicle"
+			let parts;
+			try {
+				parts = decodeURIComponent(id).split("_");
+			} catch {
+				return Promise.reject("notfound");
 			}
-			if (!vehicleId) return Promise.reject("notfound");
-			return tflapireq("/Vehicle/"+vehicleId+"/Arrivals").then(({data, date}) => {
-				data.forEach(function (arrival) {
-
-					// Tube trains have shared vehicleIds, so need to filter to only relevant ones
-					if (lineId && arrival.lineId != lineId) return;
+			if (parts.length > 2) return Promise.reject("notfound");
+			const vehicleId = parts[parts.length-1];
+			const lineId = parts.length == 2 ? parts[0] : null;
+			if (!vehicleId || (lineId !== null && lineId !== route.getCode())) return Promise.reject("notfound");
+			id = parts.join("_");
+			return tflapireq("/Vehicle/"+encodeURIComponent(vehicleId)+"/Arrivals").then(({data, date}) => {
+				// TfL also accepts lists and other variations, and tube trains have shared vehicleIds,
+				// so only use arrivals for exactly this vehicle on this route
+				const arrivals = data.filter(arrival => arrival.vehicleId === vehicleId && arrival.lineId === route.getCode());
+				let vehicle = Vehicle.getById([route.getIndex(), id]);
+				if (!vehicle) {
+					if (!arrivals.length) throw "notfound";
+					vehicle = new Vehicle(route, id);
+					if (lineId) vehicle.setField("setNo", vehicleId);
+				}
+				arrivals.forEach(function (arrival) {
 					var stop = new Stop(tflNetwork, arrival.naptanId);
 					stop.setField('title', arrival.stationName);
 					stop.setField('lastUpdated', date);
@@ -285,13 +304,13 @@ export function fetchData(type, id, params) {
 					}
 					var platform = new Platform(stop, arrival.platformName);
 					platform.addRoute(route);
-					platform.setField("mode", params.mode);
+					platform.setField("mode", route.getField("mode"));
 					var event = new Event(vehicle, platform);
 					event.setField('time', new Date(arrival.expectedArrival));
 					event.setField('lastUpdated', date);
 					event.updateRelTime();
 				});
-			return vehicle.getDataTree();
+				return vehicle.getDataTree();
 			});
 		}
 		default: {
